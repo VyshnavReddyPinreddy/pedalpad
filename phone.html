@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PedalPad</title>
+<style>
+*{box-sizing:border-box;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+body{margin:0;height:100vh;height:100dvh;background:radial-gradient(ellipse at top,#253047,#0c1019 75%);color:#edf2fb;font:600 15px system-ui;display:grid;grid-template-rows:auto 1fr auto;gap:4vh;padding:4vh max(4vw,env(safe-area-inset-left),env(safe-area-inset-right));overflow:hidden;overscroll-behavior:none}
+header,footer,main{display:flex;justify-content:space-between;align-items:center}
+header{font-style:italic;font-weight:900;font-size:18px;letter-spacing:-.5px}
+span{color:#64e6ba}#full{background:#263248;color:white;border:1px solid #495572;padding:9px 14px;border-radius:20px;font-weight:bold}
+main{gap:7vw;align-items:stretch;min-height:0}
+.pedal{width:50%;border-radius:7vmin;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5vh;background:linear-gradient(150deg,#30394a,#181f2c);border:2px solid var(--c);color:var(--c);box-shadow:0 6px 0 var(--shadow);font:1000 10vmin system-ui;letter-spacing:-.04em}
+#brake{--c:#ff8074;--shadow:#853f40}#gas{--c:#60eac0;--shadow:#226f5b}
+.pedal:before{content:'';width:45%;height:8vmin;transform:skew(-22deg);background:repeating-linear-gradient(90deg,currentColor 0 1.4vmin,transparent 1.4vmin 3vmin);opacity:.5}
+.down{background:var(--c);color:#101625;transform:translateY(5px);box-shadow:none}
+footer{font-size:clamp(12px,3.6vmin,16px);color:#a4b2c8;gap:10px}#state{color:#ffc476}#state.live{color:#60eac0}
+@media(orientation:portrait){main{gap:4vw;max-height:48vh;align-self:center;height:100%}.pedal{font-size:7vw}footer{flex-direction:column}#hint:after{content:' · Rotate for wider pedals'}}
+</style>
+<header><div>PEDAL<span>PAD</span></div><button id="full">Full screen</button></header>
+<main><button class="pedal" id="brake">BRAKE</button><button class="pedal" id="gas">GAS</button></main>
+<footer><div id="state" role="status">Connecting…</div><div id="hint">Hold to drive</div></footer>
+<script>
+const pedals=[...document.querySelectorAll('.pedal')], state=document.querySelector('#state'), full=document.querySelector('#full');
+const labels={live:'● Ready',focus:'Select the game on your laptop',blocked:'Windows blocked input',release:'Lift both fingers'};
+let ws,mode='',touches=new Map(),retry;
+function send(){
+ let mask=0;
+ for(let bit of touches.values())mask|=bit;
+ pedals.forEach((p,i)=>p.classList.toggle('down',!!(mask&(1<<i))));
+ if(ws?.readyState===1)ws.send(String(mask));
+}
+function clear(){touches.clear();send()}
+function show(s){mode=s;state.textContent=labels[s]||s;state.className=s}
+function connect(){
+ if(document.hidden)return;
+ if(!location.hash)return show('Scan the laptop QR code');
+ const s=ws=new WebSocket('ws://'+location.host+'/play/'+location.hash.slice(1));
+ s.onopen=()=>clear();
+ s.onmessage=e=>{show(e.data);if(mode!=='live'&&touches.size)clear()};
+ s.onclose=e=>{
+  if(s!==ws)return;
+  clear();
+  if(e.code===4001)return show('Another phone is connected');
+  show('Reconnecting… Check the QR code');
+  retry=setTimeout(connect,1200);
+ };
+}
+pedals.forEach((p,i)=>{
+ p.onpointerdown=e=>{
+  e.preventDefault();
+  if(mode!=='live')return;
+  p.setPointerCapture(e.pointerId);touches.set(e.pointerId,1<<i);send();
+ };
+ p.onlostpointercapture=p.onpointercancel=p.onpointerup=e=>{if(touches.delete(e.pointerId))send()};
+});
+window.oncontextmenu=e=>e.preventDefault();
+window.onblur=clear;
+function disconnect(){clearTimeout(retry);clear();let old=ws;ws=null;old?.close();show('Disconnected')}
+document.onvisibilitychange=()=>document.hidden?disconnect():(!ws&&connect());
+window.onpagehide=disconnect;
+window.onpageshow=()=>{if(!ws)connect()};
+if(!document.fullscreenEnabled)full.hidden=true;
+full.onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+document.onfullscreenchange=()=>full.textContent=document.fullscreenElement?'Exit full screen':'Full screen';
+setInterval(send,110);
+</script></html>
