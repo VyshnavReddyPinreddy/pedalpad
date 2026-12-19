@@ -10,7 +10,7 @@ import qrcode
 from websockets.sync.server import serve
 from websockets.exceptions import ConnectionClosed
 
-PORT = 8766
+PORT = 8769
 TOKEN = secrets.token_urlsafe(16)
 PAGE = (ROOT/'phone.html').read_text(encoding='utf8')
 TEST = '--test' in sys.argv
@@ -84,6 +84,30 @@ def apply(mask):
                 held ^= bit
         return held == mask
 
+# Only these taps are permitted, and only in the game.
+taps = dict(enter=(0x1c,False),
+            up=(72,True), down=(80,True),
+            left=(75,True), right=(77,True))
+
+def tap(name):
+    scan, extended = taps[name]
+    with lock:
+        if stopping or held or not active():
+            return False
+        if TEST:
+            print('TAP', name, flush=True)
+            return True
+        def send(pressed):
+            event = keyboard_event(scan, extended, pressed)
+            return user.SendInput(1,c.byref(event),c.sizeof(event)) == 1
+        if not send(True):
+            return False
+        try:
+            time.sleep(0.125 if name == 'enter' else 0.085)
+        finally:
+            released = send(False) or send(False)
+        return released
+
 def handle(ws):
     if not busy.acquire(False):
         ws.close(4001,'Already paired')
@@ -92,17 +116,29 @@ def handle(ws):
         print('Phone connected', flush=True)
         ready = False
         previous = None
+        last_tap = 0
         while not stopping:
             try:
                 msg = ws.recv(timeout=0.55)
             except TimeoutError:
                 apply(0)
                 break
-            if msg not in ('0','1','2','3'):
+            if not isinstance(msg,str):
                 break
             focus = active()
             ready = focus and (ready or msg == '0')
-            ok = apply(int(msg) if ready else 0)
+            if msg in taps:
+                ok = apply(0)
+                now = time.monotonic()
+                if ok and ready and now-last_tap >= 0.15:
+                    ok = tap(msg)
+                    last_tap = now
+                    if ok:
+                        ws.send('sent:'+msg)
+            elif msg in ('0','1','2','3'):
+                ok = apply(int(msg) if ready else 0)
+            else:
+                break
             status = ('blocked' if not ok else 'live' if ready else
                       'release' if focus else 'focus')
             if status != previous:
@@ -170,6 +206,7 @@ class Dashboard(BaseHTTPRequestHandler):
         self.wfile.write(dashboard.encode())
 
 if __name__ == '__main__':
+    print('PedalPad v4 | Close other copies before pairing. Use the new QR code.')
     hosts = [f'{ip}:{PORT}' for ip in addresses()]
     if TEST:
         hosts.insert(0,f'127.0.0.1:{PORT}')
@@ -183,10 +220,10 @@ if __name__ == '__main__':
             <style>body{background:#101621;color:#eef3fc;font:18px system-ui;text-align:center;margin:5vh auto}
             b{color:#68eac2;letter-spacing:3px}article{display:inline-block;background:#202a39;
             margin:12px;padding:24px;border-radius:24px}code{font-size:13px;color:#b2c8e2}</style>
-            <b>PEDALPAD / WINDOWS</b><h1>Scan with your phone</h1>
+            <b>PEDALPAD 4 / WINDOWS</b><h1>Scan with your phone</h1>
             Use the same home Wi-Fi. Try the first code, then open Hill Climb Racing on your laptop.
             <div>""" + ''.join(map(card,hosts)) + """</div>
-            Keep the terminal open while you play. Press Ctrl+C there to stop.<br>
+            Use the arrows to navigate. The middle button sends Enter.<br>Keep the terminal open while you play. Press Ctrl+C there to stop.<br>
             Keep these pairing links private. Restarting changes the code."""
             threading.Thread(target=dash.serve_forever,daemon=True).start()
             print('Pairing page: http://'+local+'  |  Ctrl+C to stop',flush=True)
