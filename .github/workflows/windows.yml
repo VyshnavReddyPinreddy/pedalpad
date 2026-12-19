@@ -1,0 +1,55 @@
+name: PedalPad Windows release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pyinstaller==6.16.0
+      - run: python -m PyInstaller --clean --onefile --console --name PedalPad --paths vendor --add-data "phone.html;." --add-data "vendor/qrcode-8.3.1.dist-info/licenses;licenses/qrcode" --add-data "vendor/websockets-16.0.dist-info/licenses;licenses/websockets" pad.py
+      - name: Verify the executable serves the phone controller
+        shell: pwsh
+        run: |
+          $app = Start-Process .\dist\PedalPad.exe -ArgumentList '--test' -PassThru
+          try {
+            for ($n=0; $n -lt 40; $n++) {
+              if ($app.HasExited) { throw 'App exited early' }
+              try {
+                $page = Invoke-WebRequest http://127.0.0.1:8766/ -TimeoutSec 2 -NoProxy
+                if ($page.Content -match 'BRAKE' -and $page.Content -match 'GAS') { break }
+              } catch {}
+              Start-Sleep -Seconds 1
+            }
+            if ($n -ge 40) { throw 'Controller unavailable' }
+          } finally { if (!$app.HasExited) { taskkill /PID $app.Id /T /F } }
+          (Get-FileHash dist/PedalPad.exe).Hash + '  PedalPad.exe' | Set-Content dist/SHA256.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PedalPad-Windows
+          path: dist/*
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PedalPad-Windows
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.1 PedalPad.exe SHA256.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PedalPad 1.0.1 for Windows" --notes "Download PedalPad.exe for Windows x64. Open it, scan the QR code on your home Wi-Fi and select the game. Python is included. This build is unsigned."
